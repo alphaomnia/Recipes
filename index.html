@@ -334,7 +334,8 @@ function viewEdit(){
 
 function viewSettings(){
   return '<button class="back" id="b-back">&lsaquo; All recipes</button>'+
-   '<h3 class="sec" style="margin-top:8px">Back up</h3><p class="small">Save a file to iCloud Drive, Files or email, or copy the text into Notes. Either way it holds every recipe.</p>'+
+   '<h3 class="sec" style="margin-top:8px">Offline</h3><p class="small">'+esc(offlineLine())+'</p>'+
+   '<h3 class="sec">Back up</h3><p class="small">Save a file to iCloud Drive, Files or email, or copy the text into Notes. Either way it holds every recipe.</p>'+
    '<div class="field"><textarea id="bk" readonly style="min-height:150px;font-size:13px">'+esc(JSON.stringify(recipes,null,1))+'</textarea></div><div class="bar" style="margin-top:0"><button class="btn primary" id="b-file">Save a backup file</button><button class="btn" id="b-copy">Copy backup</button></div>'+
    '<h3 class="sec">Restore</h3><p class="small">Paste a backup or a recipe file from Claude below. Recipes with the same name are updated, others are added.</p>'+
    '<div class="field"><textarea id="rs" placeholder="Paste here" style="min-height:130px;font-size:13px"></textarea></div>'+(st.err?'<div class="err" role="alert">'+esc(st.err)+'</div>':'')+
@@ -491,8 +492,31 @@ document.addEventListener("submit",function(e){
   if(d.isNew){rec.id=slug(name);recipes.push(rec)}else{recipes[recipes.indexOf(find(d.id))]=rec}
   save();st.id=rec.id;toast("Saved");go("detail");
 });
-var VERSION="1.0.26";
+var VERSION="1.0.27";
 var newest="";
+var swReg=null,swReady=false;
+var swOK=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function")&&window.isSecureContext===true&&location.protocol!=="file:";
+
+function offlineLine(){
+  var has=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function");
+  if(!has) return "This browser cannot keep the app for offline use. Your recipes are still stored on this device.";
+  if(!swOK) return "Offline storage needs the app to be opened over https.";
+  if(swReady) return "Ready. The app and all your recipes open with no signal.";
+  return "Setting up. It will be ready the next time you open the app.";
+}
+
+if(swOK){
+  window.addEventListener("load",function(){
+    navigator.serviceWorker.register("sw.js",{updateViaCache:"none"}).then(function(r){swReg=r}).catch(function(){});
+    navigator.serviceWorker.ready.then(function(r){
+      swReg=swReg||r;swReady=true;
+      if(st.view==="settings") render();
+      // After a fallback reload the cached copy is stale, so rebuild it.
+      if(location.search.indexOf("v=")>-1&&r.active) r.active.postMessage("refresh-shell");
+    }).catch(function(){});
+  });
+}
+
 function checkUpdate(){
   try{
     fetch("version.json?t="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.json():null}).then(function(j){
@@ -500,9 +524,31 @@ function checkUpdate(){
     }).catch(function(){});
   }catch(e){}
 }
-document.getElementById("b-upd").addEventListener("click",function(){
-  location.href=location.pathname+"?v="+encodeURIComponent(newest||Date.now());
-});
+
+function applyUpdate(){
+  var btn=document.getElementById("b-upd");
+  btn.disabled=true;btn.textContent="Updating";
+  var done=false;
+  var hard=function(){location.replace(location.pathname+"?v="+encodeURIComponent(newest||Date.now()))};
+  var finish=function(fn){if(done)return;done=true;clearTimeout(timer);fn()};
+  var timer=setTimeout(function(){finish(hard)},7000);
+
+  if(!swOK||!navigator.serviceWorker.controller||!swReg){finish(hard);return}
+
+  navigator.serviceWorker.addEventListener("controllerchange",function(){
+    finish(function(){location.reload()});
+  });
+
+  swReg.update().then(function(){
+    var w=swReg.installing||swReg.waiting;
+    if(!w){finish(hard);return}
+    var tell=function(){if(swReg.waiting)swReg.waiting.postMessage("skip-waiting")};
+    if(w.state==="installed")tell();
+    w.addEventListener("statechange",function(){if(w.state==="installed")tell()});
+  }).catch(function(){finish(hard)});
+}
+
+document.getElementById("b-upd").addEventListener("click",applyUpdate);
 document.addEventListener("visibilitychange",function(){if(!document.hidden)checkUpdate()});
 load();loadTicks();render();checkUpdate();
 </script>
