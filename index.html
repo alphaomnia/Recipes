@@ -96,7 +96,9 @@ main{max-width:640px;margin:0 auto;padding:16px}
 .field input,.field select{height:50px;padding-top:0;padding-bottom:0}
 .field textarea{min-height:130px;resize:vertical;line-height:1.45}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
-.toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:22px;font-size:15px;z-index:20;max-width:90%}
+.toast[hidden]{display:none}
+.t-act{background:transparent;border:0;color:var(--saffron);font-weight:700;padding:2px 0;text-decoration:underline;flex:none;font-size:15px}
+.toast{display:flex;align-items:center;gap:16px;position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:22px;font-size:15px;z-index:20;max-width:90%}
 .err{color:var(--danger);font-size:14px;margin:-8px 0 14px}
 .small{font-size:14px;color:var(--muted)}
 .upd{position:sticky;top:calc(72px + env(safe-area-inset-top,0px));z-index:4;max-width:608px;margin:12px auto 0;background:var(--saffron-soft);border:1px solid var(--saffron);border-radius:12px;padding:8px 8px 8px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
@@ -167,6 +169,7 @@ var SEED=[
  {"id": "roast-tomato-soup", "name": "Roast tomato, onion and garlic soup", "cat": "Soups", "serves": "7", "ingredients": ["1665 g tomatoes, halved (skin on)", "2 large onions, each cut into eight wedges", "8 garlic cloves, unpeeled", "5 tbsp olive oil", "800 ml vegetable or chicken stock", "1 1/2 tsp salt", "3/4 tsp ground black pepper", "1 1/2 tbsp tomato puree", "1 1/2 tsp caster sugar (only if needed)", "15 basil leaves (optional)"], "steps": ["Heat the oven to 200 C (180 C fan). Spread the tomatoes cut side up across two large baking trays, with the onion wedges tucked among them. Leave space between the pieces on both trays.", "Pour the olive oil over both trays and scatter with half the salt. Roast for 25 minutes, then swap the trays between shelves so each gets a turn in the hotter position.", "Tuck the garlic cloves onto the trays, sliding each one under a tomato half so it is shielded from direct heat. Roast for another 20 to 30 minutes, until the tomatoes have collapsed and the onion edges have properly darkened. Judge by colour, not the clock.", "Squeeze the garlic out of its skins and discard the skins. Scrape everything from both trays into a large saucepan, juices and browned bits included. Add the stock and tomato puree, then simmer gently for 10 minutes.", "Blend until smooth, adding the basil at this point if using. Give it a good minute. Sieve afterwards only if the skin flecks bother you.", "Season with the remaining salt and all the pepper. Taste. If it reads sharp rather than sweet, stir in the sugar a little at a time until it balances."], "notes": "Two trays is the one rule not to bend. Piled onto a single tray this quantity releases enough liquid to poach itself, and you end up with pale, watery soup rather than a concentrated one.\n\nGarlic goes in late because unpeeled cloves turn sweet at around 20 minutes and bitter well before 50.\n\nSkins stay in: they hold the halves together on the tray, char nicely, and carry pectin that gives the soup body. A jug blender breaks them down well; a stick blender leaves flecks, so sieve if that bothers you.\n\nRoasting times by tomato size, halved at 200 C: cherry 20 to 25 min, medium vine 35 to 40 min, beef or large 45 to 50 min. Add a little more when using two trays.\n\nWinter tomatoes are watery and under-ripe, so roasting does most of the work and the sugar is usually needed. Tomato puree compensates for pale fruit.\n\nFor a richer version, stir a knob of butter into the blended soup off the heat. Keeps four days in the fridge and freezes well; freeze before adding butter or cream."}
 ];
 var recipes=[];
+var undoBuf=null;
 function load(){
   var seen=[],stored=null;
   try{seen=JSON.parse(localStorage.getItem(KEY+".seen")||"[]")}catch(e){}
@@ -183,9 +186,34 @@ function load(){
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(recipes));return true}catch(e){toast("Could not save on this device. Use Backup in settings.");return false}}
 var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:""};
+var TICK_LIFE=12*60*60*1000;
+function loadTicks(){
+  try{
+    var raw=JSON.parse(localStorage.getItem(KEY+".ticks")||"{}"),now=Date.now(),out={};
+    Object.keys(raw).forEach(function(k){
+      var e=raw[k];
+      if(e&&e.t&&now-e.t<TICK_LIFE) out[k]={i:e.i||{},s:e.s||{},t:e.t};
+    });
+    st.ticks=out;
+  }catch(e){st.ticks={}}
+}
+function saveTicks(){
+  try{localStorage.setItem(KEY+".ticks",JSON.stringify(st.ticks))}catch(e){}
+}
+function touchTicks(id){
+  var k=st.ticks[id]||(st.ticks[id]={i:{},s:{}});
+  k.t=Date.now();return k;
+}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
 function norm(s){return String(s||"").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"")}
 function toast(m){var t=document.getElementById("toast");t.textContent=m;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(function(){t.hidden=true},2400)}
+function toastAction(m,label,btnId,ms,after){
+  var t=document.getElementById("toast");
+  t.innerHTML='<span>'+esc(m)+'</span><button class="t-act" id="'+btnId+'">'+esc(label)+'</button>';
+  t.hidden=false;clearTimeout(toast.h);
+  toast.h=setTimeout(function(){t.hidden=true;t.textContent="";if(after)after()},ms||8000);
+}
+function hideToast(){var t=document.getElementById("toast");clearTimeout(toast.h);t.hidden=true;t.textContent=""}
 function slug(s){var b=norm(s).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||"recipe";var id=b,i=2;while(recipes.some(function(r){return r.id===id})){id=b+"-"+i++}return id}
 function find(id){return recipes.filter(function(r){return r.id===id})[0]}
 
@@ -282,7 +310,7 @@ function viewList(){
 
 function viewDetail(){
   var r=find(st.id); if(!r){st.view="list";return viewList()}
-  var tk=st.ticks[r.id]||(st.ticks[r.id]={i:{},s:{}});
+  var tk=st.ticks[r.id]||{i:{},s:{}};
   var ing=(r.ingredients||[]).map(function(x,i){return '<button class="chk" data-ti="'+i+'" aria-pressed="'+!!tk.i[i]+'"><span class="box" aria-hidden="true">&#10003;</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
   var stp=(r.steps||[]).map(function(x,i){return '<button class="chk step" data-ts="'+i+'" aria-pressed="'+!!tk.s[i]+'"><span class="num" aria-hidden="true">'+(i+1)+'</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
   return '<button class="back" id="b-back">&lsaquo; All recipes</button><article class="rec"><h2>'+esc(r.name)+'</h2><div class="meta"><span class="pill cat">'+esc(r.cat)+'</span>'+(r.serves?'<span class="pill">'+esc(r.serves)+'</span>':'')+'</div>'+
@@ -306,8 +334,8 @@ function viewEdit(){
 
 function viewSettings(){
   return '<button class="back" id="b-back">&lsaquo; All recipes</button>'+
-   '<h3 class="sec" style="margin-top:8px">Back up</h3><p class="small">Copy this text and keep it in Notes or email it to yourself. It holds every recipe.</p>'+
-   '<div class="field"><textarea id="bk" readonly style="min-height:150px;font-size:13px">'+esc(JSON.stringify(recipes,null,1))+'</textarea></div><div class="bar" style="margin-top:0"><button class="btn primary" id="b-copy">Copy backup</button></div>'+
+   '<h3 class="sec" style="margin-top:8px">Back up</h3><p class="small">Save a file to iCloud Drive, Files or email, or copy the text into Notes. Either way it holds every recipe.</p>'+
+   '<div class="field"><textarea id="bk" readonly style="min-height:150px;font-size:13px">'+esc(JSON.stringify(recipes,null,1))+'</textarea></div><div class="bar" style="margin-top:0"><button class="btn primary" id="b-file">Save a backup file</button><button class="btn" id="b-copy">Copy backup</button></div>'+
    '<h3 class="sec">Restore</h3><p class="small">Paste a backup or a recipe file from Claude below. Recipes with the same name are updated, others are added.</p>'+
    '<div class="field"><textarea id="rs" placeholder="Paste here" style="min-height:130px;font-size:13px"></textarea></div>'+(st.err?'<div class="err" role="alert">'+esc(st.err)+'</div>':'')+
    '<div class="bar" style="margin-top:0"><button class="btn primary" id="b-restore">Add to my recipes</button></div>';
@@ -347,8 +375,8 @@ document.addEventListener("click",function(e){
   var id=t.id;
   if(t.dataset.cat){st.cat=t.dataset.cat;render();return}
   if(t.dataset.open){st.id=t.dataset.open;go("detail");return}
-  if(t.dataset.ti!==undefined){var k=st.ticks[st.id];k.i[t.dataset.ti]=!k.i[t.dataset.ti];var y=window.scrollY;render();window.scrollTo(0,y);return}
-  if(t.dataset.ts!==undefined){var k2=st.ticks[st.id];k2.s[t.dataset.ts]=!k2.s[t.dataset.ts];var y2=window.scrollY;render();window.scrollTo(0,y2);return}
+  if(t.dataset.ti!==undefined){var k=touchTicks(st.id);k.i[t.dataset.ti]=!k.i[t.dataset.ti];saveTicks();var y=window.scrollY;render();window.scrollTo(0,y);return}
+  if(t.dataset.ts!==undefined){var k2=touchTicks(st.id);k2.s[t.dataset.ts]=!k2.s[t.dataset.ts];saveTicks();var y2=window.scrollY;render();window.scrollTo(0,y2);return}
   if(id==="b-add"||id==="b-add2"){startEdit(null);return}
   if(id==="b-set"){go("settings");return}
   if(id==="b-back"||id==="b-cancel"){go(st.view==="edit"&&st.draft&&!st.draft.isNew?"detail":"list");return}
@@ -375,10 +403,50 @@ document.addEventListener("click",function(e){
     }else{copy()}
     return;
   }
-  if(id==="b-reset"){delete st.ticks[st.id];render();return}
+  if(id==="b-reset"){delete st.ticks[st.id];saveTicks();render();return}
   if(id==="b-del"){
     if(!st.confirm){st.confirm=true;render();return}
-    recipes=recipes.filter(function(r){return r.id!==st.id});save();toast("Recipe deleted");go("list");return;
+    var gone=find(st.id);
+    if(!gone){go("list");return}
+    undoBuf={r:gone,at:recipes.indexOf(gone),ticks:st.ticks[gone.id]||null};
+    recipes=recipes.filter(function(r){return r.id!==gone.id});
+    delete st.ticks[gone.id];
+    save();saveTicks();go("list");
+    toastAction("Recipe deleted","Undo","b-undo",8000,function(){undoBuf=null});
+    return;
+  }
+  if(id==="b-undo"){
+    if(!undoBuf) return;
+    var at=undoBuf.at;
+    if(at<0||at>recipes.length) at=recipes.length;
+    recipes.splice(at,0,undoBuf.r);
+    if(undoBuf.ticks) st.ticks[undoBuf.r.id]=undoBuf.ticks;
+    undoBuf=null;save();saveTicks();hideToast();render();toast("Recipe restored");
+    return;
+  }
+  if(id==="b-file"){
+    var json=JSON.stringify(recipes,null,1);
+    var d=new Date(),pad=function(n){return (n<10?"0":"")+n};
+    var fname="recipes-"+d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+".json";
+    var dl=function(){
+      try{
+        var blob=new Blob([json],{type:"application/json"});
+        var url=URL.createObjectURL(blob),a=document.createElement("a");
+        a.href=url;a.download=fname;document.body.appendChild(a);a.click();
+        document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(url)},4000);
+        toast("Backup saved to your downloads");
+      }catch(e){toast("Could not save a file. Use Copy backup instead.")}
+    };
+    try{
+      var f=new File([json],fname,{type:"application/json"});
+      if(navigator.canShare&&navigator.canShare({files:[f]})&&navigator.share){
+        navigator.share({files:[f],title:fname}).catch(function(err){
+          if(err&&(err.name==="AbortError"||err.name==="NotAllowedError")) return;
+          dl();
+        });
+      }else{dl()}
+    }catch(e){dl()}
+    return;
   }
   if(id==="b-copy"){
     var ta=document.getElementById("bk");
@@ -423,7 +491,7 @@ document.addEventListener("submit",function(e){
   if(d.isNew){rec.id=slug(name);recipes.push(rec)}else{recipes[recipes.indexOf(find(d.id))]=rec}
   save();st.id=rec.id;toast("Saved");go("detail");
 });
-var VERSION="1.0.25";
+var VERSION="1.0.26";
 var newest="";
 function checkUpdate(){
   try{
@@ -436,7 +504,7 @@ document.getElementById("b-upd").addEventListener("click",function(){
   location.href=location.pathname+"?v="+encodeURIComponent(newest||Date.now());
 });
 document.addEventListener("visibilitychange",function(){if(!document.hidden)checkUpdate()});
-load();render();checkUpdate();
+load();loadTicks();render();checkUpdate();
 </script>
 </body>
 </html>
