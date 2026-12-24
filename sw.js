@@ -1,7 +1,7 @@
 /* Recipe Book service worker.
    BUILD must be bumped on every release: it is what makes the browser
    treat this file as changed, install a fresh copy and drop the old cache. */
-var BUILD = "1.0.30";
+var BUILD = "1.0.31";
 var SHELL = "shell-" + BUILD;
 
 var PRECACHE = [

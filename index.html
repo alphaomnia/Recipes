@@ -120,6 +120,17 @@ body[data-view="cook"] .toast{bottom:calc(124px + env(safe-area-inset-bottom,0px
 .cook-ing{border:1px solid var(--line);border-radius:14px;padding:4px 12px 10px;background:var(--surface);margin-bottom:18px}
 .cook-ing h4{font-family:var(--display);font-size:16px;margin:12px 0 4px}
 .done-flag{display:inline-block;font-size:13px;color:var(--muted);margin-bottom:10px}
+/* Conversions sheet: lives outside the app render, so opening it never
+   disturbs where you were on the page behind. */
+.sheet{position:fixed;inset:0;z-index:30;display:flex;align-items:flex-end;justify-content:center}
+.sheet[hidden]{display:none}
+.sheet-bg{position:absolute;inset:0;background:rgba(8,16,10,.55);border:0;padding:0;width:100%;height:100%;touch-action:none}
+.sheet-panel{position:relative;background:var(--bg);width:100%;max-width:640px;max-height:88vh;border-radius:20px 20px 0 0;display:flex;flex-direction:column;box-shadow:0 -12px 44px rgba(0,0,0,.35);overflow:hidden}
+.sheet-head{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line);flex:none;background:var(--surface)}
+.sheet-head h2{font-family:var(--display);font-weight:700;font-size:19px;margin:0;flex:1}
+.sheet-x{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:21px;line-height:1;display:grid;place-items:center;flex:none}
+.sheet-body{overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:2px 16px calc(22px + env(safe-area-inset-bottom,0px))}
+.sheet-body .conv caption:first-of-type{margin-top:14px}
 /* Conversions */
 .conv{width:100%;border-collapse:collapse;margin:4px 0 20px;font-size:15px;font-variant-numeric:lining-nums tabular-nums}
 .conv caption{font-family:var(--display);font-weight:700;font-size:17px;text-align:left;margin:20px 0 7px;color:var(--ink)}
@@ -133,6 +144,11 @@ body[data-view="cook"] .toast{bottom:calc(124px + env(safe-area-inset-bottom,0px
 <header class="top"><div class="top-in" id="topbar"></div></header>
 <div id="upd" class="upd" hidden><span>A new version is ready.</span><button id="b-upd" class="btn primary">Update now</button></div>
 <main id="app"></main>
+<div id="conv-sheet" class="sheet" hidden role="dialog" aria-modal="true" aria-label="Conversions">
+  <button class="sheet-bg" id="conv-bg" aria-label="Close conversions" tabindex="-1"></button>
+  <div class="sheet-panel"><div class="sheet-head"><h2>Conversions</h2><button class="sheet-x" id="conv-x" aria-label="Close">&times;</button></div>
+  <div class="sheet-body" id="conv-body"></div></div>
+</div>
 <div id="toast" class="toast" role="status" hidden></div>
 <script>
 var CATS=["Soups","Sauces","Mains","Desserts","Bread","Preserves","Drinks","Spices","Other"];
@@ -208,7 +224,7 @@ function load(){
   if(added){save();try{localStorage.setItem(KEY+".seen",JSON.stringify(seen))}catch(e){}}
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(recipes));return true}catch(e){toast("Could not save on this device. Use Backup in settings.");return false}}
-var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:"",scale:null,step:0,cookIng:false,backTo:"list"};
+var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:"",scale:null,step:0,cookIng:false};
 var TICK_LIFE=12*60*60*1000;
 function loadTicks(){
   try{
@@ -341,6 +357,8 @@ function filtered(){
   return out.map(function(o){return o.r});
 }
 
+var CONV_ICON='<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h14M15 6l3 3-3 3M20 15H6M9 12l-3 3 3 3"/></svg>';
+function convBtn(){return '<button class="icon-btn" id="b-conv2" aria-label="Conversions">'+CONV_ICON+'</button>'}
 var WAKE_ICON='<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4L17 7M7 17l-1.6 1.6"/></svg>';
 var wakeOK=!!(navigator.wakeLock&&typeof navigator.wakeLock.request==="function");
 var wake={on:false,lock:null};
@@ -375,12 +393,10 @@ function renderTop(){
   if(st.view==="list"){
     h='<h1>Recipe Book</h1>'+(wake.on?wakeBtn():"")+'<button class="icon-btn" id="b-set" aria-label="Settings and backup">&#9881;</button><button class="icon-btn fill" id="b-add" aria-label="Add recipe">+</button>';
   }else if(st.view==="detail"){
-    h='<h1>Recipe</h1>'+wakeBtn();
+    h='<h1>Recipe</h1>'+convBtn()+wakeBtn();
   }else if(st.view==="cook"){
     var cr=find(st.id);
     h='<h1>'+esc(cr?cr.name:"Cooking")+'</h1>'+wakeBtn()+'<button class="icon-btn" id="c-exit" aria-label="Leave cook mode">&times;</button>';
-  }else if(st.view==="convert"){
-    h='<h1>Conversions</h1>';
   }else if(st.view==="edit"){
     h='<h1>'+(st.draft&&st.draft.isNew?"New recipe":"Edit recipe")+'</h1>';
   }else{
@@ -456,11 +472,11 @@ function viewCook(){
   if(st.step<0) st.step=0;
   var tk=st.ticks[r.id]||{i:{},s:{}};
   var last=st.step===steps.length-1;
-  var body='<div class="bar" style="margin:2px 0 14px"><button class="mini" id="c-ing" aria-pressed="'+st.cookIng+'">'+(st.cookIng?"Hide ingredients":"Ingredients")+'</button></div>';
+  var body='<div class="bar" style="margin:2px 0 14px"><button class="mini" id="c-ing" aria-pressed="'+st.cookIng+'">'+(st.cookIng?"Hide ingredients":"Ingredients")+'</button><button class="mini" id="b-conv2">Conversions</button></div>';
   if(st.cookIng){
     var ing=scaledIngredients(r).map(function(x,i){return '<button class="chk" data-ti="'+i+'" aria-pressed="'+!!tk.i[i]+'"><span class="box" aria-hidden="true">&#10003;</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
     body+='<div class="cook-ing"><h4>Ingredients'+(scaleFactor(r)!==1?' (scaled)':'')+'</h4>'+ing+
-      '<div class="bar" style="margin:12px 0 4px"><button class="btn" id="b-conv2">Conversions</button></div></div>';
+      '</div>';
   }
   body+='<p class="cook-of">Step '+(st.step+1)+' of '+steps.length+'</p>'+
     (tk.s[st.step]?'<span class="done-flag">Marked done</span>':'')+
@@ -475,9 +491,8 @@ function viewCook(){
 function convRows(rows){
   return rows.map(function(r){return '<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>'}).join("");
 }
-function viewConvert(){
-  return '<button class="back" id="b-conv-back">&lsaquo; Back</button>'+
-  '<table class="conv"><caption>Volume</caption><tr><th>Measure</th><th>Metric</th></tr>'+convRows([
+function convHTML(){
+  return '<table class="conv"><caption>Volume</caption><tr><th>Measure</th><th>Metric</th></tr>'+convRows([
     ["1 tsp","5 ml"],["1 tbsp","15 ml (3 tsp)"],["1 US cup","237 ml"],["1 metric cup","250 ml"],
     ["1 US fl oz","29.6 ml"],["1 UK fl oz","28.4 ml"],["1 US pint","473 ml"],["1 UK pint","568 ml"],
     ["100 ml","3.4 US fl oz"],["250 ml","8.5 US fl oz"],["500 ml","16.9 US fl oz"],["1 litre","33.8 US fl oz"]
@@ -551,7 +566,7 @@ function render(){
   document.body.setAttribute("data-view",st.view);
   renderTop();
   var a=document.getElementById("app"),h="";
-  if(st.view==="list") h=viewList(); else if(st.view==="detail") h=viewDetail(); else if(st.view==="cook") h=viewCook(); else if(st.view==="convert") h=viewConvert(); else if(st.view==="edit") h=viewEdit(); else h=viewSettings();
+  if(st.view==="list") h=viewList(); else if(st.view==="detail") h=viewDetail(); else if(st.view==="cook") h=viewCook(); else if(st.view==="edit") h=viewEdit(); else h=viewSettings();
   a.innerHTML=h;
 }
 function go(v){st.view=v;st.err="";st.confirm=false;render();window.scrollTo(0,0)}
@@ -627,8 +642,8 @@ document.addEventListener("click",function(e){
     }
     return;
   }
-  if(id==="b-conv"||id==="b-conv2"){st.backTo=st.view;go("convert");return}
-  if(id==="b-conv-back"){go(st.backTo||"settings");return}
+  if(id==="b-conv"||id==="b-conv2"){showConv();return}
+  if(id==="conv-x"||id==="conv-bg"){hideConv();return}
   if(id==="b-edit"){startEdit(find(st.id));return}
   if(id==="b-wake"){
     wake.on=!wake.on;wakeApply();renderTop();
@@ -739,10 +754,30 @@ document.addEventListener("submit",function(e){
   if(d.isNew){rec.id=slug(name);recipes.push(rec)}else{recipes[recipes.indexOf(find(d.id))]=rec}
   save();st.id=rec.id;toast("Saved");go("detail");
 });
-var VERSION="1.0.30";
+var VERSION="1.0.31";
 var newest="";
 var swReg=null,swReady=false;
 var swOK=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function")&&window.isSecureContext===true&&location.protocol!=="file:";
+
+var convOpen=false,convReturn=null;
+function showConv(){
+  var s=document.getElementById("conv-sheet"),bd=document.getElementById("conv-body");
+  if(!bd.innerHTML) bd.innerHTML=convHTML();
+  convReturn=document.activeElement;
+  s.hidden=false;convOpen=true;
+  bd.scrollTop=0;
+  document.getElementById("conv-x").focus();
+}
+function hideConv(){
+  if(!convOpen) return;
+  document.getElementById("conv-sheet").hidden=true;
+  convOpen=false;
+  if(convReturn&&convReturn.focus){try{convReturn.focus()}catch(e){}}
+  convReturn=null;
+}
+document.addEventListener("keydown",function(e){
+  if(e.key==="Escape"&&convOpen){e.preventDefault();hideConv()}
+});
 
 function offlineLine(){
   var has=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function");
