@@ -339,7 +339,8 @@ function viewSettings(){
    '<div class="field"><textarea id="bk" readonly style="min-height:150px;font-size:13px">'+esc(JSON.stringify(recipes,null,1))+'</textarea></div><div class="bar" style="margin-top:0"><button class="btn primary" id="b-file">Save a backup file</button><button class="btn" id="b-copy">Copy backup</button></div>'+
    '<h3 class="sec">Restore</h3><p class="small">Paste a backup or a recipe file from Claude below. Recipes with the same name are updated, others are added.</p>'+
    '<div class="field"><textarea id="rs" placeholder="Paste here" style="min-height:130px;font-size:13px"></textarea></div>'+(st.err?'<div class="err" role="alert">'+esc(st.err)+'</div>':'')+
-   '<div class="bar" style="margin-top:0"><button class="btn primary" id="b-restore">Add to my recipes</button></div>';
+   '<div class="bar" style="margin-top:0"><button class="btn primary" id="b-restore">Add to my recipes</button></div>'+
+   '<p class="small" style="margin-top:30px;text-align:center">Version '+esc(VERSION)+(newest&&newest!==VERSION?' &middot; '+esc(newest)+' ready to install':'')+'</p>';
 }
 
 function render(){
@@ -492,7 +493,7 @@ document.addEventListener("submit",function(e){
   if(d.isNew){rec.id=slug(name);recipes.push(rec)}else{recipes[recipes.indexOf(find(d.id))]=rec}
   save();st.id=rec.id;toast("Saved");go("detail");
 });
-var VERSION="1.0.27";
+var VERSION="1.0.28";
 var newest="";
 var swReg=null,swReady=false;
 var swOK=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function")&&window.isSecureContext===true&&location.protocol!=="file:";
