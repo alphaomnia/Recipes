@@ -94,6 +94,7 @@ main{max-width:640px;margin:0 auto;padding:16px}
 .field textarea{min-height:130px;resize:vertical;line-height:1.45}
 .two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
 .toast[hidden]{display:none}
+body[data-view="cook"] .toast{bottom:calc(124px + env(safe-area-inset-bottom,0px))}
 .t-act{background:transparent;border:0;color:var(--saffron);font-weight:700;padding:2px 0;text-decoration:underline;flex:none;font-size:15px}
 .toast{display:flex;align-items:center;gap:16px;position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:22px;font-size:15px;z-index:20;max-width:90%}
 .err{color:var(--danger);font-size:14px;margin:-8px 0 14px}
@@ -102,6 +103,30 @@ main{max-width:640px;margin:0 auto;padding:16px}
 .upd[hidden]{display:none}
 .upd .btn{height:40px}
 @media (prefers-reduced-motion:no-preference){.row,.chip,.btn{transition:background .12s}}
+/* Serving scaler: transient, never written to storage */
+.scaler{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 2px;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.scaler .lab{font-family:var(--display);font-weight:600;font-size:15px;flex:1;min-width:92px}
+.step-btn{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:22px;line-height:1;display:grid;place-items:center}
+.step-btn[disabled]{opacity:.35}
+.scaler .val{font-family:var(--display);font-weight:700;font-size:19px;min-width:30px;text-align:center}
+.mini{height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:15px}
+.mini[aria-pressed="true"]{background:var(--olive);border-color:var(--olive);color:var(--on-olive);font-weight:700}
+.scaled-note{font-size:13px;color:var(--muted);margin:8px 0 0}
+/* Cook mode */
+.cook-step{font-family:var(--body);font-size:25px;line-height:1.45;margin:14px 0 26px;text-wrap:pretty}
+.cook-of{font-size:14px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.cook-nav{position:sticky;bottom:0;display:flex;gap:10px;padding:12px 0 calc(12px + env(safe-area-inset-bottom,0px));background:linear-gradient(to top,var(--bg) 70%,transparent)}
+.cook-nav .btn{flex:1;height:58px;font-size:18px}
+.cook-ing{border:1px solid var(--line);border-radius:14px;padding:4px 12px 10px;background:var(--surface);margin-bottom:18px}
+.cook-ing h4{font-family:var(--display);font-size:16px;margin:12px 0 4px}
+.done-flag{display:inline-block;font-size:13px;color:var(--muted);margin-bottom:10px}
+/* Conversions */
+.conv{width:100%;border-collapse:collapse;margin:4px 0 20px;font-size:15px;font-variant-numeric:lining-nums tabular-nums}
+.conv caption{font-family:var(--display);font-weight:700;font-size:17px;text-align:left;margin:20px 0 7px;color:var(--ink)}
+.conv th,.conv td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.conv th{font-family:var(--display);font-weight:600;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.conv td:first-child{font-weight:700}
+.conv tr:last-child td{border-bottom:0}
 </style>
 </head>
 <body>
@@ -167,6 +192,7 @@ var SEED=[
 ];
 var recipes=[];
 var undoBuf=null;
+var wakeBefore=false;
 function load(){
   var seen=[],stored=null;
   try{seen=JSON.parse(localStorage.getItem(KEY+".seen")||"[]")}catch(e){}
@@ -182,7 +208,7 @@ function load(){
   if(added){save();try{localStorage.setItem(KEY+".seen",JSON.stringify(seen))}catch(e){}}
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(recipes));return true}catch(e){toast("Could not save on this device. Use Backup in settings.");return false}}
-var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:""};
+var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:"",scale:null,step:0,cookIng:false,backTo:"list"};
 var TICK_LIFE=12*60*60*1000;
 function loadTicks(){
   try{
@@ -213,6 +239,84 @@ function toastAction(m,label,btnId,ms,after){
 function hideToast(){var t=document.getElementById("toast");clearTimeout(toast.h);t.hidden=true;t.textContent=""}
 function slug(s){var b=norm(s).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||"recipe";var id=b,i=2;while(recipes.some(function(r){return r.id===id})){id=b+"-"+i++}return id}
 function find(id){return recipes.filter(function(r){return r.id===id})[0]}
+
+/* ---- Serving scaling. Everything here is for the current sitting only:
+   nothing it produces is ever written back to a recipe or to storage. ---- */
+var UNI={"\u00bd":.5,"\u2153":1/3,"\u2154":2/3,"\u00bc":.25,"\u00be":.75,"\u2155":.2,"\u2159":1/6,"\u215b":.125,"\u215c":.375,"\u215d":.625,"\u215e":.875};
+var NUMPAT="\\d+\\s+\\d+\\/\\d+|\\d+\\/\\d+|\\d*\\.\\d+|\\d+|[\u00bd\u2153\u2154\u00bc\u00be\u2155\u2159\u215b\u215c\u215d\u215e]";
+var QTY_RE=new RegExp("^\\s*("+NUMPAT+")(?:\\s*(?:to|-|\u2013)\\s*("+NUMPAT+"))?\\s+");
+var SPOON_RE=/^(tsp|teaspoons?|tbsp|tablespoons?|cups?|spoons?|pinch(es)?)\b/i;
+var MEASURE_RE=/^(g|gr|grams?|kg|kilos?|kilograms?|ml|millilit(re|er)s?|l|lit(re|er)s?|oz|ounces?|lb|lbs|pounds?)\b/i;
+/* "Garnish: 2 limes" should scale too, so allow one short label before the number. */
+var LABEL_RE=/^\s*([A-Za-z][A-Za-z ]{0,24}:\s*)/;
+
+function toNum(s){
+  s=String(s||"").trim();
+  if(UNI[s]!=null) return UNI[s];
+  var m=s.match(/^(\d+)\s+(\d+)\/(\d+)$/); if(m) return (+m[1])+(+m[2]/+m[3]);
+  m=s.match(/^(\d+)\/(\d+)$/); if(m) return (+m[1])/(+m[2]);
+  var f=parseFloat(s); return isNaN(f)?null:f;
+}
+var FRACS=[[0,""],[.125,"1/8"],[.25,"1/4"],[1/3,"1/3"],[.375,"3/8"],[.5,"1/2"],[.625,"5/8"],[2/3,"2/3"],[.75,"3/4"],[.875,"7/8"],[1,""]];
+function asFraction(n,step){
+  var r=Math.round(n/step)*step;
+  if(r<step) r=step;
+  var whole=Math.floor(r+1e-9),frac=r-whole,best=FRACS[0],d=9;
+  FRACS.forEach(function(pr){var dd=Math.abs(frac-pr[0]);if(dd<d){d=dd;best=pr}});
+  if(best[0]===1){whole+=1;best=FRACS[0]}
+  if(!whole) return best[1]||"0";
+  return best[1]?whole+" "+best[1]:String(whole);
+}
+function trim0(x){return String(x).replace(/\.0+$/,"").replace(/(\.\d*?)0+$/,"$1")}
+function fmtQty(n,kind){
+  if(n==null||!isFinite(n)||n<=0) return "0";
+  if(kind==="spoon") return asFraction(n,n<1?.125:.25);
+  if(kind==="measure"){
+    if(n<1) return trim0((Math.round(n/.05)*.05).toFixed(2));
+    if(n<10) return trim0((Math.round(n*10)/10).toFixed(1));
+    if(n<100) return trim0(String(Math.round(n*2)/2));
+    if(n<1000) return String(Math.round(n/5)*5);
+    return String(Math.round(n/10)*10);
+  }
+  if(n<10) return asFraction(n,.5);
+  if(n<100) return trim0(String(Math.round(n*2)/2));
+  if(n<1000) return String(Math.round(n/5)*5);
+  return String(Math.round(n/10)*10);
+}
+function scaleLine(line,f){
+  if(!f||f===1) return line;
+  var pre="",body=line,lm=LABEL_RE.exec(line);
+  if(lm){pre=lm[0];body=line.slice(lm[0].length)}
+  var m=QTY_RE.exec(body); if(!m) return line;
+  var a=toNum(m[1]); if(a==null) return line;
+  var rest=body.slice(m[0].length);
+  var kind=SPOON_RE.test(rest)?"spoon":(MEASURE_RE.test(rest)?"measure":"count");
+  var out=fmtQty(a*f,kind);
+  if(m[2]){var b=toNum(m[2]); if(b!=null) out+=" to "+fmtQty(b*f,kind)}
+  return pre+out+" "+rest;
+}
+function parseServes(s){
+  var m=String(s||"").match(/\d+/);
+  if(!m) return null;
+  var n=parseInt(m[0],10);
+  return (n>0&&n<=100)?n:null;
+}
+function scaleFactor(r){
+  if(!st.scale) return 1;
+  var base=parseServes(r.serves);
+  if(base) return st.scale/base;
+  return st.scale;
+}
+function scaledIngredients(r){
+  var f=scaleFactor(r);
+  return (r.ingredients||[]).map(function(x){return scaleLine(x,f)});
+}
+function anyScalable(r){
+  return (r.ingredients||[]).some(function(x){return scaleLine(x,2)!==x});
+}
+function stepsHaveNumbers(r){
+  return (r.steps||[]).some(function(x){return /\d/.test(x)});
+}
 
 function score(r,q){
   var words=norm(q).split(/\s+/).filter(Boolean),tot=0;
@@ -272,6 +376,11 @@ function renderTop(){
     h='<h1>Recipe Book</h1>'+(wake.on?wakeBtn():"")+'<button class="icon-btn" id="b-set" aria-label="Settings and backup">&#9881;</button><button class="icon-btn fill" id="b-add" aria-label="Add recipe">+</button>';
   }else if(st.view==="detail"){
     h='<h1>Recipe</h1>'+wakeBtn();
+  }else if(st.view==="cook"){
+    var cr=find(st.id);
+    h='<h1>'+esc(cr?cr.name:"Cooking")+'</h1>'+wakeBtn()+'<button class="icon-btn" id="c-exit" aria-label="Leave cook mode">&times;</button>';
+  }else if(st.view==="convert"){
+    h='<h1>Conversions</h1>';
   }else if(st.view==="edit"){
     h='<h1>'+(st.draft&&st.draft.isNew?"New recipe":"Edit recipe")+'</h1>';
   }else{
@@ -305,15 +414,112 @@ function viewList(){
   return '<div class="search"><input id="q" type="search" inputmode="search" enterkeyhint="search" autocomplete="off" autocapitalize="none" placeholder="Search by name or ingredient" value="'+esc(st.q)+'" aria-label="Search recipes">'+(st.q?'<button id="q-clear" aria-label="Clear search">&times;</button>':'')+'</div><div class="chips" role="group" aria-label="Categories">'+chips+'</div><div id="results">'+body+'</div>';
 }
 
+function scalerBar(r){
+  if(!anyScalable(r)) return "";
+  var base=parseServes(r.serves);
+  if(base){
+    var cur=st.scale||base;
+    return '<div class="scaler"><span class="lab">Serves</span>'+
+      '<button class="step-btn" id="s-down" aria-label="Fewer servings"'+(cur<=1?" disabled":"")+'>&minus;</button>'+
+      '<span class="val" id="s-val" aria-live="polite">'+cur+'</span>'+
+      '<button class="step-btn" id="s-up" aria-label="More servings"'+(cur>=60?" disabled":"")+'>+</button>'+
+      (st.scale&&st.scale!==base?'<button class="mini" id="s-reset">Reset</button>':'')+'</div>';
+  }
+  var f=st.scale||1;
+  var opts=[[0.5,"\u00bd"],[1,"1"],[2,"2"],[3,"3"]];
+  return '<div class="scaler"><span class="lab">Batch</span>'+opts.map(function(o){
+    return '<button class="mini" data-mult="'+o[0]+'" aria-pressed="'+(f===o[0])+'">&times;'+o[1]+'</button>';
+  }).join("")+'</div>';
+}
+
 function viewDetail(){
   var r=find(st.id); if(!r){st.view="list";return viewList()}
   var tk=st.ticks[r.id]||{i:{},s:{}};
-  var ing=(r.ingredients||[]).map(function(x,i){return '<button class="chk" data-ti="'+i+'" aria-pressed="'+!!tk.i[i]+'"><span class="box" aria-hidden="true">&#10003;</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
+  var f=scaleFactor(r);
+  var ing=scaledIngredients(r).map(function(x,i){return '<button class="chk" data-ti="'+i+'" aria-pressed="'+!!tk.i[i]+'"><span class="box" aria-hidden="true">&#10003;</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
   var stp=(r.steps||[]).map(function(x,i){return '<button class="chk step" data-ts="'+i+'" aria-pressed="'+!!tk.s[i]+'"><span class="num" aria-hidden="true">'+(i+1)+'</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
+  var scaledNow=f!==1;
   return '<button class="back" id="b-back">&lsaquo; All recipes</button><article class="rec"><h2>'+esc(r.name)+'</h2><div class="meta"><span class="pill cat">'+esc(r.cat)+'</span>'+(r.serves?'<span class="pill">'+esc(r.serves)+'</span>':'')+'</div>'+
-   (ing?'<h3 class="sec">Ingredients</h3><div>'+ing+'</div>':'')+(stp?'<h3 class="sec">Method</h3><div>'+stp+'</div>':'')+
+   (ing?'<h3 class="sec">Ingredients</h3>'+scalerBar(r)+
+     (scaledNow?'<p class="scaled-note">Scaled for this cook only. Nothing is saved.</p>':'')+
+     '<div>'+ing+'</div>':'')+
+   (stp?'<h3 class="sec">Method</h3>'+(scaledNow&&stepsHaveNumbers(r)?'<p class="scaled-note">Any amounts written into the steps below are unscaled.</p>':'')+'<div>'+stp+'</div>':'')+
    (r.notes?'<h3 class="sec">Notes</h3><div class="note">'+esc(r.notes)+'</div>':'')+
-   '</article><div class="bar"><button class="btn primary" id="b-edit">Edit</button><button class="btn" id="b-share">Share</button><button class="btn" id="b-reset">Clear ticks</button><button class="btn danger" id="b-del">'+(st.confirm?"Tap again to delete":"Delete")+'</button></div>';
+   '</article><div class="bar">'+(stp?'<button class="btn primary" id="b-cook">Start cooking</button>':'')+'<button class="btn" id="b-edit">Edit</button><button class="btn" id="b-share">Share</button><button class="btn" id="b-reset">Clear ticks</button><button class="btn danger" id="b-del">'+(st.confirm?"Tap again to delete":"Delete")+'</button></div>';
+}
+
+function viewCook(){
+  var r=find(st.id); if(!r){st.view="list";return viewList()}
+  var steps=r.steps||[];
+  if(!steps.length){st.view="detail";return viewDetail()}
+  if(st.step>=steps.length) st.step=steps.length-1;
+  if(st.step<0) st.step=0;
+  var tk=st.ticks[r.id]||{i:{},s:{}};
+  var last=st.step===steps.length-1;
+  var body='<div class="bar" style="margin:2px 0 14px"><button class="mini" id="c-ing" aria-pressed="'+st.cookIng+'">'+(st.cookIng?"Hide ingredients":"Ingredients")+'</button></div>';
+  if(st.cookIng){
+    var ing=scaledIngredients(r).map(function(x,i){return '<button class="chk" data-ti="'+i+'" aria-pressed="'+!!tk.i[i]+'"><span class="box" aria-hidden="true">&#10003;</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
+    body+='<div class="cook-ing"><h4>Ingredients'+(scaleFactor(r)!==1?' (scaled)':'')+'</h4>'+ing+
+      '<div class="bar" style="margin:12px 0 4px"><button class="btn" id="b-conv2">Conversions</button></div></div>';
+  }
+  body+='<p class="cook-of">Step '+(st.step+1)+' of '+steps.length+'</p>'+
+    (tk.s[st.step]?'<span class="done-flag">Marked done</span>':'')+
+    '<p class="cook-step">'+esc(steps[st.step])+'</p>';
+  return '<div style="min-height:calc(100vh - 230px)">'+body+'</div>'+
+    '<div class="cook-nav">'+
+      '<button class="btn" id="c-prev"'+(st.step===0?" disabled":"")+'>&lsaquo; Back</button>'+
+      '<button class="btn primary" id="c-next">'+(last?"Finish":"Next &rsaquo;")+'</button>'+
+    '</div>';
+}
+
+function convRows(rows){
+  return rows.map(function(r){return '<tr><td>'+r[0]+'</td><td>'+r[1]+'</td></tr>'}).join("");
+}
+function viewConvert(){
+  return '<button class="back" id="b-conv-back">&lsaquo; Back</button>'+
+  '<table class="conv"><caption>Volume</caption><tr><th>Measure</th><th>Metric</th></tr>'+convRows([
+    ["1 tsp","5 ml"],["1 tbsp","15 ml (3 tsp)"],["1 US cup","237 ml"],["1 metric cup","250 ml"],
+    ["1 US fl oz","29.6 ml"],["1 UK fl oz","28.4 ml"],["1 US pint","473 ml"],["1 UK pint","568 ml"],
+    ["100 ml","3.4 US fl oz"],["250 ml","8.5 US fl oz"],["500 ml","16.9 US fl oz"],["1 litre","33.8 US fl oz"]
+  ])+'</table>'+
+  '<table class="conv"><caption>Weight</caption><tr><th>Measure</th><th>Metric</th></tr>'+convRows([
+    ["1 oz","28 g"],["4 oz","113 g"],["8 oz","227 g"],["1 lb (16 oz)","454 g"],["2 lb","907 g"],
+    ["100 g","3.5 oz"],["250 g","8.8 oz"],["500 g","1 lb 1.6 oz"],["1 kg","2 lb 3 oz"]
+  ])+'</table>'+
+  '<table class="conv"><caption>Spoons and cups to weight</caption><tr><th>Ingredient</th><th>1 tsp &middot; 1 tbsp &middot; 1 cup</th></tr>'+convRows([
+    ["Fine salt","6 g &middot; 18 g &middot; 290 g"],
+    ["Coarse sea salt","4 g &middot; 12 g &middot; 200 g"],
+    ["Granulated sugar","4 g &middot; 12.5 g &middot; 200 g"],
+    ["Caster sugar","4 g &middot; 13 g &middot; 220 g"],
+    ["Brown sugar, packed","4.5 g &middot; 14 g &middot; 220 g"],
+    ["Plain flour","3 g &middot; 8 g &middot; 125 g"],
+    ["Butter","5 g &middot; 14 g &middot; 227 g"],
+    ["Olive oil","4.5 g &middot; 13.5 g &middot; 216 g"],
+    ["Water or milk","5 g &middot; 15 g &middot; 240 g"],
+    ["Honey or maple syrup","7 g &middot; 21 g &middot; 340 g"],
+    ["Tahini","5 g &middot; 15 g &middot; 240 g"],
+    ["Cocoa powder","2.5 g &middot; 5 g &middot; 85 g"],
+    ["Grated Parmesan","2 g &middot; 5 g &middot; 90 g"],
+    ["Rice, uncooked","4 g &middot; 12 g &middot; 185 g"],
+    ["Rolled oats","2 g &middot; 6 g &middot; 90 g"],
+    ["Dried lentils","4 g &middot; 12.5 g &middot; 200 g"],
+    ["Ground spices","2 g &middot; 6 g &middot; &mdash;"],
+    ["Dried herbs","1 g &middot; 3 g &middot; &mdash;"],
+    ["Baking powder","4 g &middot; 12 g &middot; &mdash;"],
+    ["Dry active yeast","3 g &middot; 9 g &middot; &mdash;"]
+  ])+'</table>'+
+  '<p class="small">Spoon and cup weights are approximate and shift with how firmly you pack them. For bread and pastry, weigh rather than scoop.</p>'+
+  '<table class="conv"><caption>Oven</caption><tr><th>Fahrenheit</th><th>Celsius &middot; fan &middot; gas</th></tr>'+convRows([
+    ["275 F","140 C &middot; 120 C &middot; gas 1"],
+    ["300 F","150 C &middot; 130 C &middot; gas 2"],
+    ["325 F","165 C &middot; 145 C &middot; gas 3"],
+    ["350 F","180 C &middot; 160 C &middot; gas 4"],
+    ["375 F","190 C &middot; 170 C &middot; gas 5"],
+    ["400 F","200 C &middot; 180 C &middot; gas 6"],
+    ["425 F","220 C &middot; 200 C &middot; gas 7"],
+    ["450 F","230 C &middot; 210 C &middot; gas 8"],
+    ["475 F","245 C &middot; 225 C &middot; gas 9"]
+  ])+'</table>';
 }
 
 function viewEdit(){
@@ -331,7 +537,8 @@ function viewEdit(){
 
 function viewSettings(){
   return '<button class="back" id="b-back">&lsaquo; All recipes</button>'+
-   '<h3 class="sec" style="margin-top:8px">Offline</h3><p class="small">'+esc(offlineLine())+'</p>'+
+   '<h3 class="sec" style="margin-top:8px">Kitchen</h3><div class="bar" style="margin-top:0"><button class="btn" id="b-conv">Conversion tables</button></div>'+
+   '<h3 class="sec">Offline</h3><p class="small">'+esc(offlineLine())+'</p>'+
    '<h3 class="sec">Back up</h3><p class="small">Save a file to iCloud Drive, Files or email, or copy the text into Notes. Either way it holds every recipe.</p>'+
    '<div class="field"><textarea id="bk" readonly style="min-height:150px;font-size:13px">'+esc(JSON.stringify(recipes,null,1))+'</textarea></div><div class="bar" style="margin-top:0"><button class="btn primary" id="b-file">Save a backup file</button><button class="btn" id="b-copy">Copy backup</button></div>'+
    '<h3 class="sec">Restore</h3><p class="small">Paste a backup or a recipe file from Claude below. Recipes with the same name are updated, others are added.</p>'+
@@ -341,9 +548,10 @@ function viewSettings(){
 }
 
 function render(){
+  document.body.setAttribute("data-view",st.view);
   renderTop();
   var a=document.getElementById("app"),h="";
-  if(st.view==="list") h=viewList(); else if(st.view==="detail") h=viewDetail(); else if(st.view==="edit") h=viewEdit(); else h=viewSettings();
+  if(st.view==="list") h=viewList(); else if(st.view==="detail") h=viewDetail(); else if(st.view==="cook") h=viewCook(); else if(st.view==="convert") h=viewConvert(); else if(st.view==="edit") h=viewEdit(); else h=viewSettings();
   a.innerHTML=h;
 }
 function go(v){st.view=v;st.err="";st.confirm=false;render();window.scrollTo(0,0)}
@@ -373,13 +581,54 @@ document.addEventListener("click",function(e){
   var t=e.target.closest("button"); if(!t) return;
   var id=t.id;
   if(t.dataset.cat){st.cat=t.dataset.cat;render();return}
-  if(t.dataset.open){st.id=t.dataset.open;go("detail");return}
+  if(t.dataset.open){st.id=t.dataset.open;st.scale=null;st.step=0;st.cookIng=false;go("detail");return}
   if(t.dataset.ti!==undefined){var k=touchTicks(st.id);k.i[t.dataset.ti]=!k.i[t.dataset.ti];saveTicks();var y=window.scrollY;render();window.scrollTo(0,y);return}
   if(t.dataset.ts!==undefined){var k2=touchTicks(st.id);k2.s[t.dataset.ts]=!k2.s[t.dataset.ts];saveTicks();var y2=window.scrollY;render();window.scrollTo(0,y2);return}
   if(id==="b-add"||id==="b-add2"){startEdit(null);return}
   if(id==="b-set"){go("settings");return}
   if(id==="b-back"||id==="b-cancel"){go(st.view==="edit"&&st.draft&&!st.draft.isNew?"detail":"list");return}
   if(id==="q-clear"){st.q="";refreshResults();return}
+  if(t.dataset.mult!==undefined){
+    var mv=parseFloat(t.dataset.mult);
+    st.scale=(st.scale===mv||mv===1)?null:mv;
+    var ym=window.scrollY;render();window.scrollTo(0,ym);return;
+  }
+  if(id==="s-up"||id==="s-down"||id==="s-reset"){
+    var sr=find(st.id); if(!sr) return;
+    var sbase=parseServes(sr.serves)||1;
+    var cur=st.scale||sbase;
+    if(id==="s-reset") st.scale=null;
+    else{
+      cur=id==="s-up"?cur+1:cur-1;
+      if(cur<1) cur=1; if(cur>60) cur=60;
+      st.scale=(cur===sbase)?null:cur;
+    }
+    var ys=window.scrollY;render();window.scrollTo(0,ys);return;
+  }
+  if(id==="b-cook"){
+    st.step=0;st.cookIng=false;
+    wakeBefore=wake.on;
+    if(wakeOK&&!wake.on){wake.on=true;wakeApply()}
+    go("cook");return;
+  }
+  if(id==="c-exit"){
+    if(wakeOK&&!wakeBefore&&wake.on){wake.on=false;wakeApply()}
+    go("detail");return;
+  }
+  if(id==="c-ing"){st.cookIng=!st.cookIng;var yi=window.scrollY;render();window.scrollTo(0,yi);return}
+  if(id==="c-prev"){if(st.step>0)st.step--;render();window.scrollTo(0,0);return}
+  if(id==="c-next"){
+    var cr2=find(st.id); if(!cr2) return;
+    var k3=touchTicks(cr2.id);k3.s[st.step]=true;saveTicks();
+    if(st.step<(cr2.steps||[]).length-1){st.step++;render();window.scrollTo(0,0)}
+    else{
+      if(wakeOK&&!wakeBefore&&wake.on){wake.on=false;wakeApply()}
+      go("detail");toast("All steps done");
+    }
+    return;
+  }
+  if(id==="b-conv"||id==="b-conv2"){st.backTo=st.view;go("convert");return}
+  if(id==="b-conv-back"){go(st.backTo||"settings");return}
   if(id==="b-edit"){startEdit(find(st.id));return}
   if(id==="b-wake"){
     wake.on=!wake.on;wakeApply();renderTop();
@@ -490,7 +739,7 @@ document.addEventListener("submit",function(e){
   if(d.isNew){rec.id=slug(name);recipes.push(rec)}else{recipes[recipes.indexOf(find(d.id))]=rec}
   save();st.id=rec.id;toast("Saved");go("detail");
 });
-var VERSION="1.0.29";
+var VERSION="1.0.30";
 var newest="";
 var swReg=null,swReady=false;
 var swOK=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function")&&window.isSecureContext===true&&location.protocol!=="file:";
