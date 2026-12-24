@@ -1,9 +1,8 @@
 /* Recipe Book service worker.
    BUILD must be bumped on every release: it is what makes the browser
    treat this file as changed, install a fresh copy and drop the old cache. */
-var BUILD = "1.0.28";
+var BUILD = "1.0.29";
 var SHELL = "shell-" + BUILD;
-var RUNTIME = "runtime-" + BUILD;
 
 var PRECACHE = [
   "./",
@@ -29,7 +28,7 @@ self.addEventListener("activate", function (e) {
   e.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (k) {
-        if (k !== SHELL && k !== RUNTIME) return caches.delete(k);
+        if (k !== SHELL) return caches.delete(k);
       }));
     }).then(function () {
       return self.clients.claim();
@@ -49,33 +48,12 @@ self.addEventListener("message", function (e) {
   }
 });
 
-function isFontHost(url) {
-  return url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
-}
-
 self.addEventListener("fetch", function (e) {
   var req = e.request;
   if (req.method !== "GET") return;
 
   var url;
   try { url = new URL(req.url); } catch (err) { return; }
-
-  // Fonts come from Google. Serve the cached copy at once, refresh it quietly
-  // in the background, so the app keeps its typefaces with no signal.
-  if (isFontHost(url)) {
-    e.respondWith(
-      caches.open(RUNTIME).then(function (c) {
-        return c.match(req).then(function (hit) {
-          var net = fetch(req).then(function (res) {
-            if (res && (res.ok || res.type === "opaque")) c.put(req, res.clone());
-            return res;
-          }).catch(function () { return hit; });
-          return hit || net;
-        });
-      })
-    );
-    return;
-  }
 
   if (url.origin !== self.location.origin) return;
 
