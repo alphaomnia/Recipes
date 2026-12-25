@@ -103,6 +103,13 @@ body[data-view="cook"] .toast{bottom:calc(124px + env(safe-area-inset-bottom,0px
 .upd[hidden]{display:none}
 .upd .btn{height:40px}
 @media (prefers-reduced-motion:no-preference){.row,.chip,.btn{transition:background .12s}}
+/* Photo: a slim band by default, full size when tapped. */
+.photo-wrap{margin:0 0 15px;border-radius:15px;overflow:hidden;background:var(--surface);border:1px solid var(--line);display:block;width:100%;padding:0}
+.photo-wrap img{display:block;width:100%;height:98px;object-fit:cover}
+.photo-wrap.big img{height:auto;max-height:62vh;object-fit:contain;background:#0d140f}
+.photo-add{display:block;width:100%;height:54px;border:1px dashed var(--line);border-radius:15px;background:transparent;color:var(--muted);font-family:var(--display);font-size:15px;margin:0 0 15px}
+.photo-busy{height:98px;border-radius:15px;background:var(--surface);border:1px solid var(--line);margin:0 0 15px;display:grid;place-items:center;color:var(--muted);font-size:14px}
+.photo-acts{margin:-6px 0 16px}
 /* Serving scaler: transient, never written to storage */
 .scaler{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:14px 0 2px;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:14px}
 .scaler .lab{font-family:var(--display);font-weight:600;font-size:15px;flex:1;min-width:92px}
@@ -144,6 +151,7 @@ body[data-view="cook"] .toast{bottom:calc(124px + env(safe-area-inset-bottom,0px
 <header class="top"><div class="top-in" id="topbar"></div></header>
 <div id="upd" class="upd" hidden><span>A new version is ready.</span><button id="b-upd" class="btn primary">Update now</button></div>
 <main id="app"></main>
+<input type="file" id="p-file" accept="image/*" hidden>
 <div id="conv-sheet" class="sheet" hidden role="dialog" aria-modal="true" aria-label="Conversions">
   <button class="sheet-bg" id="conv-bg" aria-label="Close conversions" tabindex="-1"></button>
   <div class="sheet-panel"><div class="sheet-head"><h2>Conversions</h2><button class="sheet-x" id="conv-x" aria-label="Close">&times;</button></div>
@@ -253,7 +261,7 @@ function load(){
   }
 }
 function save(){try{localStorage.setItem(KEY,JSON.stringify(recipes));return true}catch(e){toast("Could not save on this device. Use Backup in settings.");return false}}
-var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:"",scale:null,step:0,cookIng:false};
+var st={view:"list",q:"",cat:"All",id:null,ticks:{},draft:null,confirm:false,err:"",scale:null,step:0,cookIng:false,photoBig:false};
 var TICK_LIFE=12*60*60*1000;
 function loadTicks(){
   try{
@@ -284,6 +292,88 @@ function toastAction(m,label,btnId,ms,after){
 function hideToast(){var t=document.getElementById("toast");clearTimeout(toast.h);t.hidden=true;t.textContent=""}
 function slug(s){var b=norm(s).replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"")||"recipe";var id=b,i=2;while(recipes.some(function(r){return r.id===id})){id=b+"-"+i++}return id}
 function find(id){return recipes.filter(function(r){return r.id===id})[0]}
+
+/* ---- Photos. One per recipe, kept on this device in IndexedDB rather than
+   localStorage, so a large picture can never crowd out your recipes. ---- */
+var PDB="recipebook-photos",PSTORE="photos";
+var pdb=null,photoKeys={},photoURLs={},photoReady=false,photoBusy=false;
+
+function openPDB(){
+  return new Promise(function(res,rej){
+    if(pdb) return res(pdb);
+    if(!window.indexedDB) return rej(new Error("no indexeddb"));
+    var rq=indexedDB.open(PDB,1);
+    rq.onupgradeneeded=function(){if(!rq.result.objectStoreNames.contains(PSTORE))rq.result.createObjectStore(PSTORE)};
+    rq.onsuccess=function(){pdb=rq.result;res(pdb)};
+    rq.onerror=function(){rej(rq.error)};
+  });
+}
+function pTx(mode){return openPDB().then(function(db){return db.transaction(PSTORE,mode).objectStore(PSTORE)})}
+function pReq(rq){return new Promise(function(res,rej){rq.onsuccess=function(){res(rq.result)};rq.onerror=function(){rej(rq.error)}})}
+function photoGet(id){return pTx("readonly").then(function(s){return pReq(s.get(id))})}
+function photoPut(id,blob){return pTx("readwrite").then(function(s){return pReq(s.put(blob,id))})}
+function photoDel(id){return pTx("readwrite").then(function(s){return pReq(s.delete(id))})}
+function photoAllKeys(){return pTx("readonly").then(function(s){return pReq(s.getAllKeys())})}
+
+function forgetURL(id){
+  if(photoURLs[id]){try{URL.revokeObjectURL(photoURLs[id])}catch(e){}delete photoURLs[id]}
+}
+function loadPhotoURL(id){
+  if(photoURLs[id]) return Promise.resolve(photoURLs[id]);
+  return photoGet(id).then(function(bl){
+    if(!bl){delete photoKeys[id];return null}
+    photoURLs[id]=URL.createObjectURL(bl);
+    return photoURLs[id];
+  });
+}
+function initPhotos(){
+  photoAllKeys().then(function(keys){
+    (keys||[]).forEach(function(k){photoKeys[k]=true});
+    photoReady=true;
+    if(st.view==="detail") render();
+  }).catch(function(){photoReady=true});
+}
+
+/* Downscale before storing: a phone photo is 3-5 MB and no screen here needs that. */
+function shrinkImage(file){
+  var MAX=1600;
+  var toBitmap=function(){
+    if(window.createImageBitmap){
+      try{return createImageBitmap(file,{imageOrientation:"from-image"})}catch(e){}
+    }
+    return new Promise(function(res,rej){
+      var img=new Image(),u=URL.createObjectURL(file);
+      img.onload=function(){URL.revokeObjectURL(u);res(img)};
+      img.onerror=function(){URL.revokeObjectURL(u);rej(new Error("decode"))};
+      img.src=u;
+    });
+  };
+  return toBitmap().then(function(bm){
+    var w=bm.width||bm.naturalWidth,hh=bm.height||bm.naturalHeight;
+    if(!w||!hh) throw new Error("size");
+    var k=Math.min(1,MAX/Math.max(w,hh));
+    w=Math.round(w*k);hh=Math.round(hh*k);
+    var c=document.createElement("canvas");c.width=w;c.height=hh;
+    c.getContext("2d").drawImage(bm,0,0,w,hh);
+    if(bm.close) bm.close();
+    return new Promise(function(res,rej){
+      c.toBlob(function(bl){bl?res(bl):rej(new Error("encode"))},"image/jpeg",.82);
+    });
+  });
+}
+
+function photoBlock(r){
+  if(!photoReady||!window.indexedDB) return "";
+  if(photoBusy) return '<div class="photo-busy">Saving photo</div>';
+  if(!photoKeys[r.id]) return '<button class="photo-add" id="p-add">Add a photo</button>';
+  var u=photoURLs[r.id];
+  if(!u){
+    loadPhotoURL(r.id).then(function(){if(st.view==="detail"&&st.id===r.id)render()});
+    return '<div class="photo-busy">Loading photo</div>';
+  }
+  return '<button class="photo-wrap'+(st.photoBig?" big":"")+'" id="p-img" aria-expanded="'+!!st.photoBig+'" aria-label="'+(st.photoBig?"Shrink photo":"Expand photo")+'"><img src="'+u+'" alt=""></button>'+
+    (st.photoBig?'<div class="bar photo-acts"><button class="mini" id="p-replace">Replace</button><button class="mini" id="p-remove">Remove</button></div>':'');
+}
 
 /* ---- Serving scaling. Everything here is for the current sitting only:
    nothing it produces is ever written back to a recipe or to storage. ---- */
@@ -484,7 +574,7 @@ function viewDetail(){
   var ing=scaledIngredients(r).map(function(x,i){return '<button class="chk" data-ti="'+i+'" aria-pressed="'+!!tk.i[i]+'"><span class="box" aria-hidden="true">&#10003;</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
   var stp=(r.steps||[]).map(function(x,i){return '<button class="chk step" data-ts="'+i+'" aria-pressed="'+!!tk.s[i]+'"><span class="num" aria-hidden="true">'+(i+1)+'</span><span class="tx">'+esc(x)+'</span></button>'}).join("");
   var scaledNow=f!==1;
-  return '<button class="back" id="b-back">&lsaquo; All recipes</button><article class="rec"><h2>'+esc(r.name)+'</h2><div class="meta"><span class="pill cat">'+esc(r.cat)+'</span>'+(r.serves?'<span class="pill">'+esc(r.serves)+'</span>':'')+'</div>'+
+  return '<button class="back" id="b-back">&lsaquo; All recipes</button><article class="rec">'+photoBlock(r)+'<h2>'+esc(r.name)+'</h2><div class="meta"><span class="pill cat">'+esc(r.cat)+'</span>'+(r.serves?'<span class="pill">'+esc(r.serves)+'</span>':'')+'</div>'+
    (ing?'<h3 class="sec">Ingredients</h3>'+scalerBar(r)+
      (scaledNow?'<p class="scaled-note">Scaled for this cook only. Nothing is saved.</p>':'')+
      '<div>'+ing+'</div>':'')+
@@ -621,11 +711,62 @@ function shareText(r){
   return t;
 }
 
+/* Backup helpers. Photos ride along as data URLs so a restore brings them
+   back; past a sensible size they are left out rather than risk the phone. */
+var PHOTO_BACKUP_CAP=12*1024*1024;
+function blobToDataURL(bl){
+  return new Promise(function(res,rej){
+    var fr=new FileReader();
+    fr.onload=function(){res(fr.result)};
+    fr.onerror=function(){rej(fr.error)};
+    fr.readAsDataURL(bl);
+  });
+}
+function collectPhotos(){
+  var ids=Object.keys(photoKeys);
+  if(!ids.length||!window.indexedDB) return Promise.resolve({});
+  var out={},total=0;
+  return ids.reduce(function(chain,id){
+    return chain.then(function(){
+      if(total>PHOTO_BACKUP_CAP) return;
+      return photoGet(id).then(function(bl){
+        if(!bl) return;
+        total+=bl.size;
+        if(total>PHOTO_BACKUP_CAP) return;
+        return blobToDataURL(bl).then(function(u){out[id]=u});
+      }).catch(function(){});
+    });
+  },Promise.resolve()).then(function(){return out});
+}
+function sendBackup(json,photoCount){
+  var d=new Date(),pad=function(n){return (n<10?"0":"")+n};
+  var fname="recipes-"+d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+".json";
+  var note=photoCount?" with "+photoCount+" photo"+(photoCount>1?"s":""):"";
+  var dl=function(){
+    try{
+      var blob=new Blob([json],{type:"application/json"});
+      var url=URL.createObjectURL(blob),a=document.createElement("a");
+      a.href=url;a.download=fname;document.body.appendChild(a);a.click();
+      document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(url)},4000);
+      toast("Backup saved"+note);
+    }catch(e){toast("Could not save a file. Use Copy backup instead.")}
+  };
+  try{
+    var f=new File([json],fname,{type:"application/json"});
+    if(navigator.canShare&&navigator.canShare({files:[f]})&&navigator.share){
+      navigator.share({files:[f],title:fname}).catch(function(err){
+        if(err&&(err.name==="AbortError"||err.name==="NotAllowedError")) return;
+        dl();
+      });
+    }else{dl()}
+  }catch(e){dl()}
+}
+
 document.addEventListener("click",function(e){
   var t=e.target.closest("button"); if(!t) return;
   var id=t.id;
   if(t.dataset.cat){st.cat=t.dataset.cat;render();return}
-  if(t.dataset.open){st.id=t.dataset.open;st.scale=null;st.step=0;st.cookIng=false;go("detail");return}
+  if(t.dataset.open){st.id=t.dataset.open;st.scale=null;st.step=0;st.cookIng=false;st.photoBig=false;go("detail");return}
   if(t.dataset.ti!==undefined){var k=touchTicks(st.id);k.i[t.dataset.ti]=!k.i[t.dataset.ti];saveTicks();var y=window.scrollY;render();window.scrollTo(0,y);return}
   if(t.dataset.ts!==undefined){var k2=touchTicks(st.id);k2.s[t.dataset.ts]=!k2.s[t.dataset.ts];saveTicks();var y2=window.scrollY;render();window.scrollTo(0,y2);return}
   if(id==="b-add"||id==="b-add2"){startEdit(null);return}
@@ -673,6 +814,15 @@ document.addEventListener("click",function(e){
   }
   if(id==="b-conv"||id==="b-conv2"){showConv();return}
   if(id==="conv-x"||id==="conv-bg"){hideConv();return}
+  if(id==="p-img"){st.photoBig=!st.photoBig;var yp=window.scrollY;render();window.scrollTo(0,st.photoBig?0:yp);return}
+  if(id==="p-add"||id==="p-replace"){document.getElementById("p-file").click();return}
+  if(id==="p-remove"){
+    var rid=st.id;
+    photoDel(rid).then(function(){
+      forgetURL(rid);delete photoKeys[rid];st.photoBig=false;render();toast("Photo removed");
+    }).catch(function(){toast("Could not remove the photo")});
+    return;
+  }
   if(id==="b-edit"){startEdit(find(st.id));return}
   if(id==="b-wake"){
     wake.on=!wake.on;wakeApply();renderTop();
@@ -700,11 +850,16 @@ document.addEventListener("click",function(e){
     if(!st.confirm){st.confirm=true;render();return}
     var gone=find(st.id);
     if(!gone){go("list");return}
-    undoBuf={r:gone,at:recipes.indexOf(gone),ticks:st.ticks[gone.id]||null};
+    var hadPhoto=!!photoKeys[gone.id];
+    undoBuf={r:gone,at:recipes.indexOf(gone),ticks:st.ticks[gone.id]||null,photo:hadPhoto};
     recipes=recipes.filter(function(r){return r.id!==gone.id});
-    delete st.ticks[gone.id];
+    delete st.ticks[gone.id];delete photoKeys[gone.id];forgetURL(gone.id);
     save();saveTicks();go("list");
-    toastAction("Recipe deleted","Undo","b-undo",8000,function(){undoBuf=null});
+    // The photo stays in storage until Undo lapses, so restoring cannot race it.
+    toastAction("Recipe deleted","Undo","b-undo",8000,function(){
+      if(hadPhoto) photoDel(gone.id).catch(function(){});
+      undoBuf=null;
+    });
     return;
   }
   if(id==="b-undo"){
@@ -713,31 +868,18 @@ document.addEventListener("click",function(e){
     if(at<0||at>recipes.length) at=recipes.length;
     recipes.splice(at,0,undoBuf.r);
     if(undoBuf.ticks) st.ticks[undoBuf.r.id]=undoBuf.ticks;
+    if(undoBuf.photo) photoKeys[undoBuf.r.id]=true;
     undoBuf=null;save();saveTicks();hideToast();render();toast("Recipe restored");
     return;
   }
   if(id==="b-file"){
-    var json=JSON.stringify(recipes,null,1);
-    var d=new Date(),pad=function(n){return (n<10?"0":"")+n};
-    var fname="recipes-"+d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+".json";
-    var dl=function(){
-      try{
-        var blob=new Blob([json],{type:"application/json"});
-        var url=URL.createObjectURL(blob),a=document.createElement("a");
-        a.href=url;a.download=fname;document.body.appendChild(a);a.click();
-        document.body.removeChild(a);setTimeout(function(){URL.revokeObjectURL(url)},4000);
-        toast("Backup saved to your downloads");
-      }catch(e){toast("Could not save a file. Use Copy backup instead.")}
-    };
-    try{
-      var f=new File([json],fname,{type:"application/json"});
-      if(navigator.canShare&&navigator.canShare({files:[f]})&&navigator.share){
-        navigator.share({files:[f],title:fname}).catch(function(err){
-          if(err&&(err.name==="AbortError"||err.name==="NotAllowedError")) return;
-          dl();
-        });
-      }else{dl()}
-    }catch(e){dl()}
+    collectPhotos().then(function(ph){
+      var n=0;for(var k in ph){if(ph.hasOwnProperty(k))n++}
+      var payload=n?{recipes:recipes,photos:ph}:recipes;
+      sendBackup(JSON.stringify(payload,null,1),n);
+    }).catch(function(){
+      sendBackup(JSON.stringify(recipes,null,1),0);
+    });
     return;
   }
   if(id==="b-copy"){
@@ -750,17 +892,38 @@ document.addEventListener("click",function(e){
   if(id==="b-restore"){
     var raw=document.getElementById("rs").value.trim();
     try{
-      var data=JSON.parse(raw); if(!Array.isArray(data)) data=[data];
-      var n=0;
+      var parsed=JSON.parse(raw),incomingPhotos=null,data;
+      if(parsed&&!Array.isArray(parsed)&&Array.isArray(parsed.recipes)){
+        data=parsed.recipes;incomingPhotos=parsed.photos||null;
+      }else{
+        data=Array.isArray(parsed)?parsed:[parsed];
+      }
+      var n=0,idMap={};
       data.forEach(function(x){
         if(!x||!x.name) return;
         var rec={id:"",name:String(x.name),cat:CATS.indexOf(x.cat)>-1?x.cat:"Other",serves:x.serves||"",ingredients:x.ingredients||[],steps:x.steps||[],notes:x.notes||""};
         var ex=recipes.filter(function(r){return norm(r.name)===norm(rec.name)})[0];
         if(ex){rec.id=ex.id;recipes[recipes.indexOf(ex)]=rec}else{rec.id=slug(rec.name);recipes.push(rec)}
+        if(x.id) idMap[x.id]=rec.id;
         n++;
       });
       if(!n) throw new Error("none");
-      save();toast(n+(n===1?" recipe added":" recipes added"));go("list");
+      save();
+      if(incomingPhotos&&window.indexedDB){
+        Object.keys(incomingPhotos).forEach(function(oldId){
+          var target=idMap[oldId]||oldId,u=incomingPhotos[oldId];
+          if(typeof u!=="string"||u.indexOf("data:image/")!==0) return;
+          try{
+            var parts=u.split(","),bin=atob(parts[1]),arr=new Uint8Array(bin.length);
+            for(var i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i);
+            var mime=(parts[0].match(/data:([^;]+)/)||[,"image/jpeg"])[1];
+            photoPut(target,new Blob([arr],{type:mime})).then(function(){
+              forgetURL(target);photoKeys[target]=true;
+            }).catch(function(){});
+          }catch(e){}
+        });
+      }
+      toast(n+(n===1?" recipe added":" recipes added"));go("list");
     }catch(x){st.err="That text is not a valid recipe list. Paste the whole backup, starting with [ and ending with ].";render();}
     return;
   }
@@ -783,7 +946,7 @@ document.addEventListener("submit",function(e){
   if(d.isNew){rec.id=slug(name);recipes.push(rec)}else{recipes[recipes.indexOf(find(d.id))]=rec}
   save();st.id=rec.id;toast("Saved");go("detail");
 });
-var VERSION="1.0.32";
+var VERSION="1.0.33";
 var newest="";
 var swReg=null,swReady=false;
 var swOK=!!(navigator.serviceWorker&&typeof navigator.serviceWorker.register==="function")&&window.isSecureContext===true&&location.protocol!=="file:";
@@ -859,9 +1022,29 @@ function applyUpdate(){
   }).catch(function(){finish(hard)});
 }
 
+document.getElementById("p-file").addEventListener("change",function(e){
+  var f=e.target.files&&e.target.files[0];
+  e.target.value="";
+  if(!f||!st.id) return;
+  if(!/^image\//.test(f.type)){toast("That is not an image");return}
+  var rid=st.id;
+  photoBusy=true;render();
+  shrinkImage(f).then(function(bl){
+    return photoPut(rid,bl).then(function(){
+      forgetURL(rid);photoKeys[rid]=true;photoBusy=false;
+      return loadPhotoURL(rid);
+    });
+  }).then(function(){
+    photoBusy=false;render();toast("Photo saved");
+  }).catch(function(){
+    photoBusy=false;render();
+    toast("Could not save that photo");
+  });
+});
+
 document.getElementById("b-upd").addEventListener("click",applyUpdate);
 document.addEventListener("visibilitychange",function(){if(!document.hidden)checkUpdate()});
-load();loadTicks();render();checkUpdate();
+load();loadTicks();render();checkUpdate();initPhotos();
 if(seedRefreshed) setTimeout(function(){toast(seedRefreshed+" recipe"+(seedRefreshed>1?"s":"")+" updated")},700);
 </script>
 </body>
